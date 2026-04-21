@@ -338,7 +338,7 @@ async def process_raw_packet(
     # This is more reliable than trying to look up the message via raw packet linking.
     if payload_type == PayloadType.GROUP_TEXT:
         decrypt_result = await _process_group_text(
-            raw_bytes, packet_id, ts, packet_info, rssi=rssi, snr=snr
+            raw_bytes, packet_id, ts, packet_info, rssi=rssi, snr=snr, source=source
         )
         if decrypt_result:
             result.update(decrypt_result)
@@ -352,7 +352,7 @@ async def process_raw_packet(
     elif payload_type == PayloadType.TEXT_MESSAGE:
         # Try to decrypt direct messages using stored private key and known contacts
         decrypt_result = await _process_direct_message(
-            raw_bytes, packet_id, ts, packet_info, rssi=rssi, snr=snr
+            raw_bytes, packet_id, ts, packet_info, rssi=rssi, snr=snr, source=source
         )
         if decrypt_result:
             result.update(decrypt_result)
@@ -393,13 +393,22 @@ async def _process_group_text(
     packet_info: PacketInfo | None,
     rssi: int | None = None,
     snr: float | None = None,
+    *,
+    source: str | None = None,
 ) -> dict | None:
     """
     Process a GroupText (channel message) packet.
 
     Tries all known channel keys to decrypt.
     Creates a message entry if successful (or adds path to existing if duplicate).
+    MQTT-sourced packets suppress path data — the embedded hops reflect the
+    originating mesh's topology, not the local RF one, and every remote gateway
+    that heard the same message publishes its own distinct path. Merging them
+    into our message's path list produces an unboundedly-growing SNR ladder
+    that's meaningless to the local user.
     """
+    from_mqtt = source is not None and source.startswith("mqtt:")
+
     # Try to decrypt with all known channel keys
     channels = await ChannelRepository.get_all()
 
@@ -427,10 +436,10 @@ async def _process_group_text(
             message_text=decrypted.message,
             timestamp=decrypted.timestamp,
             received_at=timestamp,
-            path=packet_info.path.hex() if packet_info else None,
-            path_len=packet_info.path_length if packet_info else None,
-            rssi=rssi,
-            snr=snr,
+            path=None if from_mqtt else (packet_info.path.hex() if packet_info else None),
+            path_len=None if from_mqtt else (packet_info.path_length if packet_info else None),
+            rssi=None if from_mqtt else rssi,
+            snr=None if from_mqtt else snr,
         )
 
         return {
@@ -597,6 +606,8 @@ async def _process_direct_message(
     packet_info: PacketInfo | None,
     rssi: int | None = None,
     snr: float | None = None,
+    *,
+    source: str | None = None,
 ) -> dict | None:
     """
     Process a TEXT_MESSAGE (direct message) packet.
@@ -604,7 +615,11 @@ async def _process_direct_message(
     Uses the stored private key and tries to decrypt with known contacts.
     The src_hash (first byte of sender's public key) is used to narrow down
     candidate contacts for decryption.
+    MQTT-sourced DMs suppress path/rssi/snr for the same reason as group
+    messages — remote mesh hops are not meaningful locally and each gateway
+    that heard the same DM contributes its own distinct path.
     """
+    from_mqtt = source is not None and source.startswith("mqtt:")
     if not has_private_key():
         # No private key available - can't decrypt DMs
         return None
@@ -715,10 +730,10 @@ async def _process_direct_message(
                 their_public_key=contact.public_key,
                 our_public_key=our_public_key.hex(),
                 received_at=timestamp,
-                path=packet_info.path.hex() if packet_info else None,
-                path_len=packet_info.path_length if packet_info else None,
-                rssi=rssi,
-                snr=snr,
+                path=None if from_mqtt else (packet_info.path.hex() if packet_info else None),
+                path_len=None if from_mqtt else (packet_info.path_length if packet_info else None),
+                rssi=None if from_mqtt else rssi,
+                snr=None if from_mqtt else snr,
                 outgoing=effective_outgoing,
             )
 
