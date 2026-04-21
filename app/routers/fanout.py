@@ -196,6 +196,21 @@ def _validate_mqtt_private_config(config: dict) -> None:
     port = config.get("broker_port", 1883)
     if not isinstance(port, int) or port < 1 or port > 65535:
         raise HTTPException(status_code=400, detail="broker_port must be between 1 and 65535")
+    # Optional IATA code for topic_prefix substitution (e.g. nhmesh's community-style
+    # prefix ``meshcore/{IATA}/{PUBLIC_KEY}/packets``). Normalized to 3 uppercase
+    # letters when present; empty string means no substitution, leaving any {IATA}
+    # placeholder as literal text in the published topic.
+    iata_raw = config.get("iata", "")
+    if iata_raw:
+        iata = str(iata_raw).upper().strip()
+        if not _IATA_RE.fullmatch(iata):
+            raise HTTPException(
+                status_code=400,
+                detail="iata must be exactly 3 uppercase alphabetic characters when set",
+            )
+        config["iata"] = iata
+    else:
+        config["iata"] = ""
     _validate_downlink_fields(config)
 
 
