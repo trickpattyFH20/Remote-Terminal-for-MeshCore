@@ -66,8 +66,32 @@ class MqttPublisher(BaseMqttPublisher):
         return ctx
 
 
-def _build_message_topic(prefix: str, data: dict[str, Any]) -> str:
+def _substitute_topic_prefix(prefix: str, iata: str = "") -> str:
+    """Substitute ``{IATA}`` and ``{PUBLIC_KEY}`` placeholders in a topic_prefix.
+
+    Community-aligned brokers (nhmesh, letsmesh, etc.) ACL-reject publishes to
+    topics containing literal curly braces, so any user who configured a
+    community-style topic_prefix on a private-auth broker (for example
+    nhmesh: password-auth + ``meshcore/{IATA}/{PUBLIC_KEY}/packets``) silently
+    failed to publish before this was added.
+
+    Unknown placeholders pass through unchanged (so non-nhmesh deployments
+    using templated prefixes for their own reasons are unaffected).
+    """
+    if "{PUBLIC_KEY}" in prefix:
+        from app.keystore import get_public_key
+
+        pk = get_public_key()
+        if pk is not None:
+            prefix = prefix.replace("{PUBLIC_KEY}", pk.hex().upper())
+    if "{IATA}" in prefix and iata:
+        prefix = prefix.replace("{IATA}", iata.upper().strip())
+    return prefix
+
+
+def _build_message_topic(prefix: str, data: dict[str, Any], iata: str = "") -> str:
     """Build MQTT topic for a decrypted message."""
+    prefix = _substitute_topic_prefix(prefix, iata=iata)
     msg_type = data.get("type", "")
     conversation_key = data.get("conversation_key", "unknown")
 
@@ -78,8 +102,9 @@ def _build_message_topic(prefix: str, data: dict[str, Any]) -> str:
     return f"{prefix}/message:{conversation_key}"
 
 
-def _build_raw_packet_topic(prefix: str, data: dict[str, Any]) -> str:
+def _build_raw_packet_topic(prefix: str, data: dict[str, Any], iata: str = "") -> str:
     """Build MQTT topic for a raw packet."""
+    prefix = _substitute_topic_prefix(prefix, iata=iata)
     info = data.get("decrypted_info")
     if info and isinstance(info, dict):
         contact_key = info.get("contact_key")
