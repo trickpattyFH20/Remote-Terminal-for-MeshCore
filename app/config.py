@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     skip_post_connect_sync: bool = False
     basic_auth_username: str = ""
     basic_auth_password: str = ""
+    # Retention window (seconds) for MQTT-ingested raw packets. The GC task
+    # deletes rows with source LIKE 'mqtt:%' and timestamp older than this.
+    # RF arrivals (source IS NULL) are not touched by the GC task.
+    mqtt_packet_retention_secs: int = 1800  # 30 minutes
+    mqtt_packet_gc_interval_secs: int = 300  # sweep every 5 minutes
 
     @model_validator(mode="after")
     def validate_transport_exclusivity(self) -> "Settings":

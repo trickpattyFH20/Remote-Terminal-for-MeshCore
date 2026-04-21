@@ -59,6 +59,13 @@ logger = logging.getLogger(__name__)
 
 _raw_observation_counter = count(1)
 
+# Per-pubkey cooldown for MQTT-sourced adverts. Prevents a remote mesh's
+# constant advert chatter from thrashing the Contacts sidebar (every advert
+# bumps last_seen and re-sorts the list). RF adverts are not throttled —
+# only MQTT-sourced arrivals honor the cooldown.
+_MQTT_ADVERT_COOLDOWN_SECS = 300  # 5 minutes
+_mqtt_advert_last_processed: dict[str, float] = {}
+
 
 async def create_message_from_decrypted(
     packet_id: int,
@@ -287,7 +294,7 @@ async def process_raw_packet(
     ts = timestamp or int(time.time())
     observation_id = next(_raw_observation_counter)
 
-    packet_id, is_new_packet = await RawPacketRepository.create(raw_bytes, ts)
+    packet_id, is_new_packet = await RawPacketRepository.create(raw_bytes, ts, source=source)
     raw_hex = raw_bytes.hex()
 
     # Parse packet to get type
@@ -329,11 +336,6 @@ async def process_raw_packet(
     # For GROUP_TEXT, we always try to decrypt even for duplicate packets - the message
     # deduplication in create_message_from_decrypted handles adding paths to existing messages.
     # This is more reliable than trying to look up the message via raw packet linking.
-    # MQTT-sourced packets skip advert/path side-effects that would pollute the local
-    # contact and path-history tables with nodes from a remote mesh. Messages still
-    # decrypt and store so the user sees channel/DM traffic from the broker.
-    from_mqtt = source is not None and source.startswith("mqtt:")
-
     if payload_type == PayloadType.GROUP_TEXT:
         decrypt_result = await _process_group_text(
             raw_bytes, packet_id, ts, packet_info, rssi=rssi, snr=snr
@@ -343,9 +345,9 @@ async def process_raw_packet(
 
     elif payload_type == PayloadType.ADVERT:
         # Process all advert arrivals (even payload-hash duplicates) so the
-        # advert-history table retains recent path observations.
-        if not from_mqtt:
-            await _process_advertisement(raw_bytes, ts, packet_info)
+        # advert-history table retains recent path observations. MQTT-sourced
+        # adverts honor a per-contact cooldown so the sidebar doesn't thrash.
+        await _process_advertisement(raw_bytes, ts, packet_info, source=source)
 
     elif payload_type == PayloadType.TEXT_MESSAGE:
         # Try to decrypt direct messages using stored private key and known contacts
@@ -356,8 +358,7 @@ async def process_raw_packet(
             result.update(decrypt_result)
 
     elif payload_type == PayloadType.PATH:
-        if not from_mqtt:
-            await _process_path_packet(raw_bytes, ts, packet_info)
+        await _process_path_packet(raw_bytes, ts, packet_info)
 
     # Always broadcast raw packet for the packet feed UI (even duplicates)
     # This enables the frontend cracker to see all incoming packets in real-time
@@ -448,11 +449,15 @@ async def _process_advertisement(
     raw_bytes: bytes,
     timestamp: int,
     packet_info: PacketInfo | None = None,
+    *,
+    source: str | None = None,
 ) -> None:
     """
     Process an advertisement packet.
 
     Extracts contact info and updates the database/broadcasts to clients.
+    MQTT-sourced adverts are throttled per-pubkey via ``_MQTT_ADVERT_COOLDOWN_SECS``
+    so a busy remote mesh doesn't churn the local Contacts sidebar.
     """
     # Parse packet to get path info if not already provided
     if packet_info is None:
@@ -465,6 +470,25 @@ async def _process_advertisement(
     if not advert:
         logger.debug("Failed to parse advertisement payload")
         return
+
+    if source is not None and source.startswith("mqtt:"):
+        pubkey_key = advert.public_key.lower()
+        now_mono = time.monotonic()
+        last = _mqtt_advert_last_processed.get(pubkey_key)
+        if last is not None and (now_mono - last) < _MQTT_ADVERT_COOLDOWN_SECS:
+            logger.debug(
+                "MQTT advert cooldown skip: %s (%.0fs since last)",
+                advert.public_key[:12],
+                now_mono - last,
+            )
+            return
+        _mqtt_advert_last_processed[pubkey_key] = now_mono
+        # Opportunistic LRU sweep: drop entries far past their cooldown.
+        if len(_mqtt_advert_last_processed) > 4096:
+            cutoff = now_mono - (_MQTT_ADVERT_COOLDOWN_SECS * 4)
+            stale = [k for k, v in _mqtt_advert_last_processed.items() if v < cutoff]
+            for k in stale:
+                _mqtt_advert_last_processed.pop(k, None)
 
     new_path_len = packet_info.path_length
     new_path_hex = packet_info.path.hex() if packet_info.path else ""

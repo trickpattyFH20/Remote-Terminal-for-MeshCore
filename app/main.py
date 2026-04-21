@@ -130,6 +130,10 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.exception("Failed to start fanout modules")
 
+    from app.services.mqtt_packet_gc import start_mqtt_packet_gc
+
+    start_mqtt_packet_gc()
+
     startup_radio_task = asyncio.create_task(_startup_radio_connect_and_setup())
     app.state.startup_radio_task = startup_radio_task
 
@@ -142,6 +146,9 @@ async def lifespan(app: FastAPI):
             await startup_radio_task
         except asyncio.CancelledError:
             pass
+    from app.services.mqtt_packet_gc import stop_mqtt_packet_gc
+
+    await stop_mqtt_packet_gc()
     await fanout_manager.stop_all()
     await radio_manager.stop_connection_monitor()
     await stop_background_contact_reconciliation()

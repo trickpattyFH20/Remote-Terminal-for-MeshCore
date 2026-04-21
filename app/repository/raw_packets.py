@@ -13,7 +13,12 @@ UNDECRYPTED_PACKET_BATCH_SIZE = 500
 
 class RawPacketRepository:
     @staticmethod
-    async def create(data: bytes, timestamp: int | None = None) -> tuple[int, bool]:
+    async def create(
+        data: bytes,
+        timestamp: int | None = None,
+        *,
+        source: str | None = None,
+    ) -> tuple[int, bool]:
         """
         Create a raw packet with payload-based deduplication.
 
@@ -23,6 +28,10 @@ class RawPacketRepository:
 
         Deduplication is based on the SHA-256 hash of the packet payload
         (excluding routing/path information).
+
+        ``source`` tags the arrival origin. ``None`` = local RF (indefinite
+        retention). ``"mqtt:<label>"`` = ingested from the downlink pipeline;
+        the periodic GC task purges these after a configurable window.
         """
         ts = timestamp if timestamp is not None else int(time.time())
 
@@ -36,8 +45,9 @@ class RawPacketRepository:
 
         async with db.tx() as conn:
             async with conn.execute(
-                "INSERT OR IGNORE INTO raw_packets (timestamp, data, payload_hash) VALUES (?, ?, ?)",
-                (ts, data, payload_hash),
+                "INSERT OR IGNORE INTO raw_packets (timestamp, data, payload_hash, source) "
+                "VALUES (?, ?, ?, ?)",
+                (ts, data, payload_hash, source),
             ) as cursor:
                 rowcount = cursor.rowcount
                 lastrowid = cursor.lastrowid
@@ -53,6 +63,22 @@ class RawPacketRepository:
                 existing = await cursor.fetchone()
         assert existing is not None
         return (existing["id"], False)
+
+    @staticmethod
+    async def gc_mqtt_older_than(cutoff_ts: int) -> int:
+        """Delete MQTT-sourced rows older than ``cutoff_ts`` (unix seconds).
+
+        Returns the number of rows removed. Uses the partial index on
+        (source, timestamp) where source IS NOT NULL for an O(matched) scan.
+        Leaves local-RF rows (source IS NULL) untouched.
+        """
+        async with db.tx() as conn:
+            async with conn.execute(
+                "DELETE FROM raw_packets "
+                "WHERE source LIKE 'mqtt:%' AND timestamp < ?",
+                (cutoff_ts,),
+            ) as cursor:
+                return cursor.rowcount or 0
 
     @staticmethod
     async def get_undecrypted_count() -> int:
