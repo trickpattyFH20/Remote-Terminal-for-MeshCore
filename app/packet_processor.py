@@ -270,6 +270,8 @@ async def process_raw_packet(
     timestamp: int | None = None,
     snr: float | None = None,
     rssi: int | None = None,
+    *,
+    source: str | None = None,
 ) -> dict:
     """
     Process an incoming raw packet.
@@ -369,6 +371,7 @@ async def process_raw_packet(
         )
         if result["decrypted"]
         else None,
+        source=source,
     )
     broadcast_event("raw_packet", broadcast_payload.model_dump())
 

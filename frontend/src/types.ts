@@ -359,6 +359,7 @@ export interface AppSettings {
   tracked_telemetry_repeaters: string[];
   auto_resend_channel: boolean;
   telemetry_interval_hours: number;
+  downlink_retransmit_enabled: boolean;
 }
 
 export interface AppSettingsUpdate {
@@ -371,6 +372,7 @@ export interface AppSettingsUpdate {
   blocked_names?: string[];
   discovery_blocked_types?: number[];
   telemetry_interval_hours?: number;
+  downlink_retransmit_enabled?: boolean;
 }
 
 export interface TelemetrySchedule {

@@ -323,6 +323,60 @@ const defaultScopes: Record<string, Record<string, unknown>> = {
 | `frontend/.../SettingsFanoutSection.tsx` | `TYPE_LABELS` + `TYPE_OPTIONS` + editor component + defaults + detail view wiring |
 | `tests/test_fanout_integration.py` | Integration tests |
 
+## MQTT Downlink Pipeline
+
+The MQTT fanout modules (`mqtt_private`, `mqtt_community`) are **bidirectional** as of this change. In addition to publishing, they can subscribe to inbound topics and retransmit received packets on the local RF mesh (meshtastic-style downlink).
+
+**Why retransmit is gated**: emitting RF consumes shared spectrum. Fanout-level safety (payload allowlist, rate, airtime budget, origin loop guard, kill switch) is enforced in `app/fanout/downlink.py` before any bytes reach the radio. Observation-only ingest (DB + WebSocket) runs unconditionally when downlink is enabled — no RF involvement.
+
+### Connection loop seam
+
+`BaseMqttPublisher.set_inbound_subscription(topics, callback)` registers a subscription + handler. The connection loop spawns `_subscription_pump()` alongside publishing, subscribes to each topic after connect, and dispatches each message to the callback. A 5-second post-subscribe quiet window drops retained/backlog bursts. Per-message exceptions are caught and logged.
+
+### Downlink service API
+
+```python
+from app.fanout.downlink import ingest_external_packet, DownlinkConfig
+
+await ingest_external_packet(
+    raw_hex,
+    cfg=DownlinkConfig(
+        module_id="mqtt_community:<id>",
+        source_label="nhmesh",
+        retransmit=True,
+        retransmit_mode="flood",
+        channel_filter=("<channel_key_hex>",),
+        stale_seconds=600,
+        rate_limit_per_min=6,
+        airtime_budget_pct=0.5,
+    ),
+    origin_id="<publisher pubkey hex from MQTT envelope>",
+    sender_timestamp=<unix>,
+)
+```
+
+### Guard order (all must pass for retransmit)
+
+1. Parse (valid MeshCore wire format via `parse_packet_envelope`)
+2. Loop guard (origin_id != our pubkey)
+3. Hash dedup (in-memory 60-min LRU)
+4. Payload allowlist (`TEXT_MESSAGE` | `GROUP_TEXT` only)
+5. Stale guard (sender_timestamp within `stale_seconds`)
+6. Channel filter (GRP_TXT only — empty list drops)
+7. Global kill switch (`app_settings.downlink_retransmit_enabled`)
+8. Rate limit (token bucket with 5s min interval)
+9. Airtime budget (`tx_air_secs / uptime_secs` vs `airtime_budget_pct`)
+10. Route-type rewrite (header route_type bits + path stripped for flood/zero_hop)
+11. Radio TX via `mc.commands.send_retransmit(wire_bytes, route_mode, allow_direct)`
+
+### Firmware requirement
+
+Retransmit requires a patched firmware that accepts `CMD_SEND_RETRANSMIT` (opcode 65). The new command preserves packet payload_type and payload verbatim so the original sender's cryptographic identity stays intact — only the 2-bit route_type in the header is rewritten.
+
+### Counters
+
+`get_downlink_counters()` returns a snapshot of `ingested`, `observed`, `retransmitted`, and the various `dropped_*` reasons. Exposed via `/api/debug.downlink_counters`.
+
 ## REST API
 
 | Method | Endpoint | Description |

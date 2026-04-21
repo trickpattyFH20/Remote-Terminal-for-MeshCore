@@ -60,6 +60,14 @@ function createCommunityConfigDefaults(
     email: '',
     token_audience: '',
     topic_template: DEFAULT_COMMUNITY_PACKET_TOPIC_TEMPLATE,
+    downlink_enabled: false,
+    downlink_retransmit: false,
+    downlink_retransmit_mode: 'flood',
+    downlink_subscribe_topics: [],
+    downlink_channel_filter: [],
+    downlink_stale_seconds: 600,
+    downlink_rate_limit_per_min: 6,
+    downlink_airtime_budget_pct: 0.5,
     ...overrides,
   };
 }
@@ -146,6 +154,14 @@ const CREATE_INTEGRATION_DEFINITIONS: readonly CreateIntegrationDefinition[] = [
         use_tls: false,
         tls_insecure: false,
         topic_prefix: 'meshcore',
+        downlink_enabled: false,
+        downlink_retransmit: false,
+        downlink_retransmit_mode: 'flood',
+        downlink_subscribe_topics: [],
+        downlink_channel_filter: [],
+        downlink_stale_seconds: 600,
+        downlink_rate_limit_per_min: 6,
+        downlink_airtime_budget_pct: 0.5,
       },
       scope: { messages: 'all', raw_packets: 'all' },
     },
@@ -821,6 +837,10 @@ function MqttPrivateConfigEditor({
           onChange={(e) => onChange({ ...config, topic_prefix: e.target.value })}
         />
       </div>
+
+      <Separator />
+
+      <DownlinkConfigEditor config={config} onChange={onChange} idPrefix="fanout-mqtt-downlink" />
 
       <Separator />
 
@@ -1647,6 +1667,10 @@ function MqttCommunityConfigEditor({
           <code>{DEFAULT_COMMUNITY_PACKET_TOPIC_TEMPLATE}</code>
         </p>
       </div>
+
+      <Separator />
+
+      <DownlinkConfigEditor config={config} onChange={onChange} idPrefix="fanout-comm-downlink" />
     </div>
   );
 }
@@ -2156,6 +2180,194 @@ function PillsSearchList({
               ))
             )}
           </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function DownlinkConfigEditor({
+  config,
+  onChange,
+  idPrefix,
+}: {
+  config: Record<string, unknown>;
+  onChange: (config: Record<string, unknown>) => void;
+  idPrefix: string;
+}) {
+  const enabled = !!config.downlink_enabled;
+  const retransmit = !!config.downlink_retransmit;
+  const mode = (config.downlink_retransmit_mode as string) || 'flood';
+  const topics = (config.downlink_subscribe_topics as string[] | undefined) ?? [];
+  const channels = (config.downlink_channel_filter as string[] | undefined) ?? [];
+  const stale = Number(config.downlink_stale_seconds ?? 600);
+  const rate = Number(config.downlink_rate_limit_per_min ?? 6);
+  const airtime = Number(config.downlink_airtime_budget_pct ?? 0.5);
+
+  return (
+    <div className="space-y-3 rounded-md border border-border p-3 bg-muted/30">
+      <div className="space-y-1">
+        <h3 className="text-base font-semibold tracking-tight">MQTT Downlink (experimental)</h3>
+        <p className="text-[0.8125rem] text-muted-foreground">
+          Subscribe to MQTT topics and ingest received packets into the local DB + UI. When
+          retransmit is on, eligible packets are re-emitted over RF with the original sender's
+          cryptographic identity preserved. Requires patched firmware (
+          <code>CMD_SEND_RETRANSMIT</code>) and the global kill-switch on Settings → General to be
+          enabled.
+        </p>
+      </div>
+
+      <label className="flex items-center gap-3 cursor-pointer">
+        <input
+          type="checkbox"
+          checked={enabled}
+          onChange={(e) => onChange({ ...config, downlink_enabled: e.target.checked })}
+          className="h-4 w-4 rounded border-border"
+        />
+        <span className="text-sm">Subscribe to MQTT for downlink (observation always on)</span>
+      </label>
+
+      {enabled && (
+        <>
+          <div className="space-y-2">
+            <Label htmlFor={`${idPrefix}-topics`}>Subscribe topics (one per line)</Label>
+            <textarea
+              id={`${idPrefix}-topics`}
+              rows={2}
+              value={topics.join('\n')}
+              onChange={(e) =>
+                onChange({
+                  ...config,
+                  downlink_subscribe_topics: e.target.value
+                    .split('\n')
+                    .map((t) => t.trim())
+                    .filter(Boolean),
+                })
+              }
+              placeholder="meshcore/+/+/packets/#"
+              className="flex min-h-[4rem] w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-mono"
+            />
+            <p className="text-[0.6875rem] text-muted-foreground">
+              Empty means use the module default (<code>meshcore/+/+/packets/#</code> for community,
+              <code> {'{topic_prefix}'}/raw/#</code> for private).
+            </p>
+          </div>
+
+          <label className="flex items-center gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={retransmit}
+              onChange={(e) => onChange({ ...config, downlink_retransmit: e.target.checked })}
+              className="h-4 w-4 rounded border-border"
+            />
+            <span className="text-sm font-medium">
+              Retransmit over RF (requires patched firmware)
+            </span>
+          </label>
+
+          {retransmit && (
+            <div className="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[0.8125rem] text-amber-600 dark:text-amber-400">
+              ⚠ Retransmit emits packets over shared LoRa spectrum. Ensure a tight channel
+              allowlist, conservative rate limit, and the global kill-switch is on.
+            </div>
+          )}
+
+          {retransmit && (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-2">
+                  <Label htmlFor={`${idPrefix}-mode`}>Retransmit mode</Label>
+                  <select
+                    id={`${idPrefix}-mode`}
+                    value={mode}
+                    onChange={(e) =>
+                      onChange({ ...config, downlink_retransmit_mode: e.target.value })
+                    }
+                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                  >
+                    <option value="flood">flood (recommended)</option>
+                    <option value="zero_hop">zero-hop</option>
+                    <option value="direct">direct (requires local path)</option>
+                  </select>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor={`${idPrefix}-rate`}>Rate limit (packets/min)</Label>
+                  <Input
+                    id={`${idPrefix}-rate`}
+                    type="number"
+                    min={1}
+                    max={240}
+                    value={rate}
+                    onChange={(e) =>
+                      onChange({
+                        ...config,
+                        downlink_rate_limit_per_min: Number(e.target.value) || 6,
+                      })
+                    }
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor={`${idPrefix}-stale`}>Stale cutoff (seconds)</Label>
+                  <Input
+                    id={`${idPrefix}-stale`}
+                    type="number"
+                    min={0}
+                    max={86400}
+                    value={stale}
+                    onChange={(e) =>
+                      onChange({
+                        ...config,
+                        downlink_stale_seconds: Number(e.target.value) || 600,
+                      })
+                    }
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor={`${idPrefix}-airtime`}>TX airtime budget (%)</Label>
+                  <Input
+                    id={`${idPrefix}-airtime`}
+                    type="number"
+                    step={0.1}
+                    min={0}
+                    max={50}
+                    value={airtime}
+                    onChange={(e) =>
+                      onChange({
+                        ...config,
+                        downlink_airtime_budget_pct: Number(e.target.value) || 0.5,
+                      })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor={`${idPrefix}-channels`}>
+                  Channel allowlist (comma-separated channel keys)
+                </Label>
+                <Input
+                  id={`${idPrefix}-channels`}
+                  type="text"
+                  value={channels.join(', ')}
+                  onChange={(e) =>
+                    onChange({
+                      ...config,
+                      downlink_channel_filter: e.target.value
+                        .split(',')
+                        .map((k) => k.trim().toLowerCase())
+                        .filter(Boolean),
+                    })
+                  }
+                  placeholder="e.g. 4af3c0a6... (32-hex-char channel key)"
+                  className="font-mono text-xs"
+                />
+                <p className="text-[0.6875rem] text-muted-foreground">
+                  Empty = drop all GRP_TXT retransmit (fail-closed). Only channel keys listed here
+                  will be retransmitted. DMs are not affected by this filter.
+                </p>
+              </div>
+            </>
+          )}
         </>
       )}
     </div>

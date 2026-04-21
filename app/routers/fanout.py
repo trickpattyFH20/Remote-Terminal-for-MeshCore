@@ -111,6 +111,84 @@ def _validate_and_normalize_config(config_type: str, config: dict) -> dict:
     return normalized
 
 
+_ALLOWED_DOWNLINK_MODES = {"flood", "direct", "zero_hop"}
+
+
+def _validate_downlink_fields(config: dict) -> None:
+    """Validate the shared downlink_* fields used by mqtt_private / mqtt_community.
+
+    Fails-closed: if ``downlink_retransmit`` is true, ``downlink_enabled`` must
+    also be true. An empty ``downlink_channel_filter`` is allowed but documented
+    (downlink service drops GRP_TXT retransmit when the list is empty).
+    """
+    downlink_enabled = bool(config.get("downlink_enabled", False))
+    downlink_retransmit = bool(config.get("downlink_retransmit", False))
+    if downlink_retransmit and not downlink_enabled:
+        raise HTTPException(
+            status_code=400,
+            detail="downlink_retransmit requires downlink_enabled=true",
+        )
+    config["downlink_enabled"] = downlink_enabled
+    config["downlink_retransmit"] = downlink_retransmit
+
+    mode = str(config.get("downlink_retransmit_mode", "flood")).strip().lower()
+    if mode not in _ALLOWED_DOWNLINK_MODES:
+        raise HTTPException(
+            status_code=400,
+            detail="downlink_retransmit_mode must be one of flood|direct|zero_hop",
+        )
+    config["downlink_retransmit_mode"] = mode
+
+    topics = config.get("downlink_subscribe_topics", []) or []
+    if not isinstance(topics, list) or not all(isinstance(t, str) and t for t in topics):
+        raise HTTPException(
+            status_code=400,
+            detail="downlink_subscribe_topics must be a list of non-empty strings",
+        )
+    config["downlink_subscribe_topics"] = topics
+
+    channels = config.get("downlink_channel_filter", []) or []
+    if not isinstance(channels, list) or not all(isinstance(c, str) for c in channels):
+        raise HTTPException(
+            status_code=400,
+            detail="downlink_channel_filter must be a list of channel keys",
+        )
+    config["downlink_channel_filter"] = channels
+
+    try:
+        stale = int(config.get("downlink_stale_seconds", 600))
+        if stale < 0 or stale > 86400:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=400,
+            detail="downlink_stale_seconds must be an integer in [0, 86400]",
+        ) from None
+    config["downlink_stale_seconds"] = stale
+
+    try:
+        rate = int(config.get("downlink_rate_limit_per_min", 6))
+        if rate < 1 or rate > 240:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=400,
+            detail="downlink_rate_limit_per_min must be an integer in [1, 240]",
+        ) from None
+    config["downlink_rate_limit_per_min"] = rate
+
+    try:
+        airtime = float(config.get("downlink_airtime_budget_pct", 0.5))
+        if airtime < 0 or airtime > 50:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=400,
+            detail="downlink_airtime_budget_pct must be a number in [0, 50]",
+        ) from None
+    config["downlink_airtime_budget_pct"] = airtime
+
+
 def _validate_mqtt_private_config(config: dict) -> None:
     """Validate mqtt_private config blob."""
     if not config.get("broker_host"):
@@ -118,6 +196,7 @@ def _validate_mqtt_private_config(config: dict) -> None:
     port = config.get("broker_port", 1883)
     if not isinstance(port, int) or port < 1 or port > 65535:
         raise HTTPException(status_code=400, detail="broker_port must be between 1 and 65535")
+    _validate_downlink_fields(config)
 
 
 def _validate_mqtt_community_config(config: dict) -> None:
@@ -177,6 +256,7 @@ def _validate_mqtt_community_config(config: dict) -> None:
         topic_template = _DEFAULT_COMMUNITY_MQTT_TOPIC_TEMPLATE
 
     config["topic_template"] = _normalize_community_topic_template(topic_template)
+    _validate_downlink_fields(config)
 
 
 def _validate_bot_config(config: dict) -> None:

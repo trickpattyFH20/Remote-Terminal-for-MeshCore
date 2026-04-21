@@ -12,12 +12,15 @@ dependencies = [
     "httpx>=0.28.1",
     "pycryptodome>=3.20.0",
     "pynacl>=1.5.0",
-    "meshcore==2.3.2",
+    "meshcore",
     "aiomqtt>=2.0",
     "apprise>=1.9.8",
     "boto3>=1.38.0",
     "pywebpush>=0.14.0",
 ]
+
+[tool.uv.sources]
+meshcore = { path = "../meshcore_py", editable = true }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

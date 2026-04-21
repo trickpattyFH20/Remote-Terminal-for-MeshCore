@@ -64,6 +64,13 @@ class AppSettingsUpdate(BaseModel):
         default=None,
         description="Auto-resend channel messages once if no echo heard within 2 seconds",
     )
+    downlink_retransmit_enabled: bool | None = Field(
+        default=None,
+        description=(
+            "Global kill switch for MQTT downlink RF retransmit. When False, all fanout "
+            "downlink modules observe-only regardless of per-module retransmit setting."
+        ),
+    )
     telemetry_interval_hours: int | None = Field(
         default=None,
         description=(
@@ -201,6 +208,9 @@ async def update_settings(update: AppSettingsUpdate) -> AppSettings:
     # Auto-resend channel
     if update.auto_resend_channel is not None:
         kwargs["auto_resend_channel"] = update.auto_resend_channel
+
+    if update.downlink_retransmit_enabled is not None:
+        kwargs["downlink_retransmit_enabled"] = update.downlink_retransmit_enabled
 
     # Telemetry interval preference. Invalid values fall back to default
     # rather than 400-ing so a stale client can't brick settings saves.

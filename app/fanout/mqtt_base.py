@@ -15,6 +15,7 @@ import logging
 import sys
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import aiomqtt
@@ -22,6 +23,11 @@ import aiomqtt
 logger = logging.getLogger(__name__)
 
 _BACKOFF_MIN = 5
+
+# On SUBSCRIBE, MQTT brokers often deliver retained + backlog messages in a
+# burst. For MQTT-downlink retransmit the burst can hammer LoRa airtime, so we
+# silently drop inbound messages that arrive within this window after subscribing.
+_SUBSCRIBE_BACKLOG_QUIET_SECS = 5.0
 
 
 def _format_error_detail(exc: Exception) -> str:
@@ -65,6 +71,31 @@ class BaseMqttPublisher(ABC):
         self.connected: bool = False
         self.integration_name: str = ""
         self._last_error: str | None = None
+        self._inbound_topics: list[tuple[str, int]] = []
+        self._inbound_callback: Callable[[str, bytes], Awaitable[None]] | None = None
+
+    def set_inbound_subscription(
+        self,
+        topics: list[tuple[str, int]],
+        callback: Callable[[str, bytes], Awaitable[None]],
+    ) -> None:
+        """Register an inbound subscription for bidirectional MQTT (downlink).
+
+        The publisher subscribes to each ``(topic, qos)`` after connecting and
+        dispatches each received message to ``callback(topic, payload_bytes)``.
+        Fanout modules that don't need downlink never call this, keeping the
+        loop publish-only.
+
+        Must be called before ``start()`` (or ``restart``) to take effect on
+        the next connection.
+        """
+        self._inbound_topics = list(topics)
+        self._inbound_callback = callback
+
+    def clear_inbound_subscription(self) -> None:
+        """Disable bidirectional MQTT on the next connect."""
+        self._inbound_topics = []
+        self._inbound_callback = None
 
     def set_integration_name(self, name: str) -> None:
         """Attach the configured fanout-module name for operator-facing logs."""
@@ -174,6 +205,74 @@ class BaseMqttPublisher(ABC):
         """Called every ~60s while connected. Subclasses may override."""
         return
 
+    def _subscribe_topics(self, settings: object) -> list[tuple[str, int]]:
+        """Return a list of ``(topic, qos)`` to subscribe to after connect.
+
+        Default sources topics from the inbound subscription registered via
+        ``set_inbound_subscription``. Subclasses may override for custom logic.
+        """
+        return list(self._inbound_topics)
+
+    async def _on_mqtt_message(self, topic: str, payload: bytes) -> None:
+        """Handle an inbound MQTT message. Default dispatches to the callback
+        registered via ``set_inbound_subscription``.
+
+        Exceptions here are caught and logged by the subscription pump so one
+        bad message never breaks the loop.
+        """
+        cb = self._inbound_callback
+        if cb is not None:
+            await cb(topic, payload)
+
+    # ── Subscription pump ──────────────────────────────────────────────
+
+    async def _subscription_pump(
+        self, client: aiomqtt.Client, topics: list[tuple[str, int]]
+    ) -> None:
+        """Subscribe and fan out inbound messages to ``_on_mqtt_message``.
+
+        Per-message handler exceptions are caught and logged so one bad message
+        cannot break the loop. A short backlog-quiet window after subscribing
+        drops retained / backlog deliveries — see ``_SUBSCRIBE_BACKLOG_QUIET_SECS``.
+        """
+        try:
+            for topic, qos in topics:
+                await client.subscribe(topic, qos=qos)
+            subscribed_at = time.monotonic()
+            async for message in client.messages:
+                if (time.monotonic() - subscribed_at) < _SUBSCRIBE_BACKLOG_QUIET_SECS:
+                    logger.debug(
+                        "%s dropping backlog message on %s (within quiet window)",
+                        self._integration_label(),
+                        message.topic,
+                    )
+                    continue
+                topic_str = str(message.topic)
+                payload = (
+                    message.payload
+                    if isinstance(message.payload, (bytes, bytearray))
+                    else str(message.payload).encode("utf-8")
+                )
+                try:
+                    await self._on_mqtt_message(topic_str, bytes(payload))
+                except Exception as exc:
+                    logger.warning(
+                        "%s inbound handler error on %s: %s",
+                        self._integration_label(),
+                        topic_str,
+                        exc,
+                        exc_info=True,
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "%s subscription pump exited: %s",
+                self._integration_label(),
+                exc,
+                exc_info=True,
+            )
+
     # ── Connection loop ────────────────────────────────────────────────
 
     async def _connection_loop(self) -> None:
@@ -224,19 +323,34 @@ class BaseMqttPublisher(ABC):
                     await self._on_connected_async(settings)
                     _broadcast_health()
 
-                    # Wait until cancelled or settings version changes.
-                    # The 60s timeout is a housekeeping wake-up; actual connection
-                    # liveness is handled by paho-mqtt's keepalive mechanism.
-                    while self._settings_version == version_at_connect:
-                        self._version_event.clear()
-                        try:
-                            await asyncio.wait_for(self._version_event.wait(), timeout=60)
-                        except TimeoutError:
-                            elapsed = time.monotonic() - connect_time
-                            await self._on_periodic_wake(elapsed)
-                            if self._should_break_wait(elapsed):
-                                break
-                            continue
+                    subscribe_task: asyncio.Task[None] | None = None
+                    topics = self._subscribe_topics(settings)
+                    if topics:
+                        subscribe_task = asyncio.create_task(
+                            self._subscription_pump(client, topics)
+                        )
+
+                    try:
+                        # Wait until cancelled or settings version changes.
+                        # The 60s timeout is a housekeeping wake-up; actual connection
+                        # liveness is handled by paho-mqtt's keepalive mechanism.
+                        while self._settings_version == version_at_connect:
+                            self._version_event.clear()
+                            try:
+                                await asyncio.wait_for(self._version_event.wait(), timeout=60)
+                            except TimeoutError:
+                                elapsed = time.monotonic() - connect_time
+                                await self._on_periodic_wake(elapsed)
+                                if self._should_break_wait(elapsed):
+                                    break
+                                continue
+                    finally:
+                        if subscribe_task is not None and not subscribe_task.done():
+                            subscribe_task.cancel()
+                            try:
+                                await subscribe_task
+                            except (asyncio.CancelledError, Exception):
+                                pass
 
                 # async with exited — client is now closed
                 self._client = None

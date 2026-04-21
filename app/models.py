@@ -467,6 +467,13 @@ class RawPacketBroadcast(BaseModel):
     rssi: int | None = Field(default=None, description="Received signal strength in dBm")
     decrypted: bool = False
     decrypted_info: RawPacketDecryptedInfo | None = None
+    source: str | None = Field(
+        default=None,
+        description=(
+            "Arrival source marker. None for local RF; 'mqtt:<label>' for "
+            "packets ingested via MQTT downlink."
+        ),
+    )
 
 
 class RawPacketDetail(BaseModel):
@@ -856,6 +863,14 @@ class AppSettings(BaseModel):
         description=(
             "When enabled, outgoing channel messages that receive no echo within 2 seconds "
             "are automatically byte-perfect resent once (within the 30-second dedup window)"
+        ),
+    )
+    downlink_retransmit_enabled: bool = Field(
+        default=False,
+        description=(
+            "Global kill switch for MQTT downlink RF retransmit. When False, all fanout "
+            "downlink modules observe-only (MQTT → DB/UI) regardless of per-module config. "
+            "Operators must set this True to permit any RF retransmit."
         ),
     )
 

@@ -143,6 +143,7 @@ class DebugSnapshotResponse(BaseModel):
     runtime: DebugRuntimeInfo
     database: DebugDatabaseInfo
     radio_probe: DebugRadioProbe
+    downlink_counters: dict[str, int] = {}
     logs: list[str]
 
 
@@ -444,5 +445,16 @@ async def debug_support_snapshot() -> DebugSnapshotResponse:
             total_outgoing=message_totals["total_outgoing"],
         ),
         radio_probe=radio_probe,
+        downlink_counters=_downlink_counters_snapshot(),
         logs=[*LOG_COPY_BOUNDARY_PREFIX, *get_recent_log_lines(limit=1000)],
     )
+
+
+def _downlink_counters_snapshot() -> dict[str, int]:
+    """Return a snapshot of the MQTT downlink counters for /api/debug."""
+    try:
+        from app.fanout.downlink import get_downlink_counters
+
+        return get_downlink_counters()
+    except Exception:
+        return {}

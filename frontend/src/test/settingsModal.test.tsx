@@ -71,6 +71,7 @@ const baseSettings: AppSettings = {
   tracked_telemetry_repeaters: [],
   auto_resend_channel: false,
   telemetry_interval_hours: 8,
+  downlink_retransmit_enabled: false,
 };
 
 function renderModal(overrides?: {

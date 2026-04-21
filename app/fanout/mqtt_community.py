@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import string
@@ -10,6 +11,7 @@ from typing import Any
 
 from app.fanout.base import FanoutModule
 from app.fanout.community_mqtt import CommunityMqttPublisher, _format_raw_packet
+from app.fanout.downlink import DownlinkConfig, ingest_external_packet
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +73,33 @@ def _render_packet_topic(topic_template: str, *, iata: str, public_key: str) -> 
     return template.format(IATA=iata, PUBLIC_KEY=public_key)
 
 
+def _downlink_topics_for_community(config: dict) -> list[tuple[str, int]]:
+    """Return ``(topic, qos)`` pairs for community-broker downlink subscription.
+
+    If the user provided explicit ``downlink_subscribe_topics``, use those;
+    otherwise default to ``meshcore/+/+/packets/#`` so we receive every raw
+    packet shared on the broker for any IATA and any publishing node.
+    """
+    explicit = config.get("downlink_subscribe_topics")
+    if isinstance(explicit, list) and explicit:
+        return [(str(t), 0) for t in explicit if t]
+    return [("meshcore/+/+/packets/#", 0)]
+
+
+def _downlink_cfg(config: dict, config_id: str, source_label: str) -> DownlinkConfig:
+    """Snapshot per-module downlink config at callback-creation time."""
+    return DownlinkConfig(
+        module_id=f"mqtt_community:{config_id}",
+        source_label=source_label,
+        retransmit=bool(config.get("downlink_retransmit", False)),
+        retransmit_mode=config.get("downlink_retransmit_mode", "flood"),
+        channel_filter=tuple(config.get("downlink_channel_filter", []) or []),
+        stale_seconds=int(config.get("downlink_stale_seconds", 600)),
+        rate_limit_per_min=int(config.get("downlink_rate_limit_per_min", 6)),
+        airtime_budget_pct=float(config.get("downlink_airtime_budget_pct", 0.5)),
+    )
+
+
 class MqttCommunityModule(FanoutModule):
     """Wraps a CommunityMqttPublisher for community packet sharing."""
 
@@ -81,7 +110,43 @@ class MqttCommunityModule(FanoutModule):
 
     async def start(self) -> None:
         settings = _config_to_settings(self.config)
+        if self.config.get("downlink_enabled"):
+            label = self.name or self.config_id
+            topics = _downlink_topics_for_community(self.config)
+            self._publisher.set_inbound_subscription(topics, self._handle_inbound)
+            logger.info(
+                "Community MQTT [%s]: downlink subscribe to %s",
+                label,
+                ", ".join(t for t, _ in topics),
+            )
+        else:
+            self._publisher.clear_inbound_subscription()
         await self._publisher.start(settings)
+
+    async def _handle_inbound(self, topic: str, payload: bytes) -> None:
+        """Parse a community-MQTT packet envelope and hand off to downlink."""
+        try:
+            envelope = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            logger.debug("Community MQTT inbound: non-JSON payload on %s", topic)
+            return
+        if not isinstance(envelope, dict):
+            return
+        # Community format emits raw packet hex in the "raw" field (uppercase).
+        # See _format_raw_packet() for the reference shape.
+        raw_hex = envelope.get("raw")
+        if not isinstance(raw_hex, str) or not raw_hex:
+            return
+        origin_id = envelope.get("origin_id")
+        cfg = _downlink_cfg(self.config, self.config_id, self.name or self.config_id)
+        await ingest_external_packet(
+            raw_hex,
+            cfg=cfg,
+            origin_id=origin_id if isinstance(origin_id, str) else None,
+            # Community envelopes don't carry the original sender_timestamp;
+            # leave as None so the stale guard defers to received_at.
+            sender_timestamp=None,
+        )
 
     async def stop(self) -> None:
         await self._publisher.stop()

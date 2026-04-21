@@ -833,6 +833,29 @@ export function SettingsRadioSection({
             </p>
           </div>
         </div>
+
+        <div className="flex items-start gap-3 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
+          <Checkbox
+            id="downlink-retransmit-enabled"
+            checked={!!appSettings.downlink_retransmit_enabled}
+            onCheckedChange={(checked) =>
+              onSaveAppSettings({ downlink_retransmit_enabled: checked === true })
+            }
+            className="mt-0.5"
+          />
+          <div className="space-y-1">
+            <Label htmlFor="downlink-retransmit-enabled">
+              Enable MQTT Downlink RF Retransmit (global kill switch)
+            </Label>
+            <p className="text-[0.8125rem] text-muted-foreground">
+              Master switch for retransmitting MQTT-received packets over local RF. When off, all
+              fanout downlink modules are observation-only (MQTT → DB/UI) regardless of their
+              individual retransmit settings. Requires patched firmware that supports
+              <code> CMD_SEND_RETRANSMIT</code>. Emitting RF consumes shared spectrum — leave off
+              unless you have a narrow channel allowlist configured on each module.
+            </p>
+          </div>
+        </div>
       </div>
 
       <div className="space-y-2">
