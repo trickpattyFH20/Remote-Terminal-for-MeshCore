@@ -836,34 +836,6 @@ function MqttPrivateConfigEditor({
           value={(config.topic_prefix as string | undefined) ?? ''}
           onChange={(e) => onChange({ ...config, topic_prefix: e.target.value })}
         />
-        <p className="text-[0.6875rem] text-muted-foreground">
-          Supports <code>{'{IATA}'}</code> and <code>{'{PUBLIC_KEY}'}</code> placeholders,
-          substituted at publish time when the broker uses a community-style topic scheme
-          (e.g. <code>meshcore/{'{IATA}'}/{'{PUBLIC_KEY}'}/packets</code>). Set the IATA field
-          below to enable substitution; otherwise the literal placeholder is used.
-        </p>
-      </div>
-
-      <div className="space-y-2">
-        <Label htmlFor="fanout-mqtt-iata">
-          Region Code (IATA) <span className="text-muted-foreground">— optional</span>
-        </Label>
-        <Input
-          id="fanout-mqtt-iata"
-          type="text"
-          placeholder="e.g. CON, BOS"
-          maxLength={3}
-          value={(config.iata as string | undefined) ?? ''}
-          onChange={(e) =>
-            onChange({ ...config, iata: e.target.value.toUpperCase().replace(/[^A-Z]/g, '') })
-          }
-          className="uppercase"
-        />
-        <p className="text-[0.6875rem] text-muted-foreground">
-          3-letter uppercase IATA region code substituted into <code>{'{IATA}'}</code> in the
-          topic prefix. Required for brokers whose ACL rejects literal <code>{'{}'}</code>{' '}
-          topics (nhmesh, letsmesh).
-        </p>
       </div>
 
       <Separator />
