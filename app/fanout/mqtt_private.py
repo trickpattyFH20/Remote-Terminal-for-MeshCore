@@ -124,16 +124,14 @@ class MqttPrivateModule(FanoutModule):
         if not self._publisher.connected or self._publisher._settings is None:
             return
         prefix = self.config.get("topic_prefix", "meshcore")
-        iata = str(self.config.get("iata", "")).strip().upper()
-        topic = _build_message_topic(prefix, data, iata=iata)
+        topic = _build_message_topic(prefix, data)
         await self._publisher.publish(topic, data)
 
     async def on_raw(self, data: dict) -> None:
         if not self._publisher.connected or self._publisher._settings is None:
             return
         prefix = self.config.get("topic_prefix", "meshcore")
-        iata = str(self.config.get("iata", "")).strip().upper()
-        topic = _build_raw_packet_topic(prefix, data, iata=iata)
+        topic = _build_raw_packet_topic(prefix, data)
         await self._publisher.publish(topic, data)
 
     @property
