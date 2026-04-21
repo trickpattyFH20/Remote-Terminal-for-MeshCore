@@ -361,7 +361,14 @@ async def process_raw_packet(
         await _process_path_packet(raw_bytes, ts, packet_info)
 
     # Always broadcast raw packet for the packet feed UI (even duplicates)
-    # This enables the frontend cracker to see all incoming packets in real-time
+    # This enables the frontend cracker to see all incoming packets in real-time.
+    # MQTT-sourced packets set realtime=False so the broadcast only goes to
+    # WebSocket clients — NOT to the fanout bus. Otherwise we create a
+    # feedback loop: a packet ingested from the nhmesh broker would be
+    # re-published by our LetsMesh/Boston/HA community modules under our own
+    # observer's origin_id, making us look like the first-hop source of
+    # every packet on the regional mesh.
+    from_mqtt = source is not None and source.startswith("mqtt:")
     broadcast_payload = RawPacketBroadcast(
         id=packet_id,
         observation_id=observation_id,
@@ -381,7 +388,7 @@ async def process_raw_packet(
         else None,
         source=source,
     )
-    broadcast_event("raw_packet", broadcast_payload.model_dump())
+    broadcast_event("raw_packet", broadcast_payload.model_dump(), realtime=not from_mqtt)
 
     return result
 
@@ -440,6 +447,9 @@ async def _process_group_text(
             path_len=None if from_mqtt else (packet_info.path_length if packet_info else None),
             rssi=None if from_mqtt else rssi,
             snr=None if from_mqtt else snr,
+            # Suppress fanout re-dispatch for MQTT-sourced messages to prevent
+            # loops where LetsMesh/Boston/HA modules republish under our pubkey.
+            realtime=not from_mqtt,
         )
 
         return {
@@ -572,9 +582,12 @@ async def _process_advertisement(
 
     # Read back from DB so the broadcast includes all fields (last_contacted,
     # last_read_at, flags, on_radio, etc.) matching the REST Contact shape exactly.
+    # MQTT-sourced adverts suppress fanout re-dispatch to avoid republishing a
+    # remote-mesh contact observation through our own community MQTT modules.
+    from_mqtt_advert = source is not None and source.startswith("mqtt:")
     db_contact = await ContactRepository.get_by_key(advert.public_key.lower())
     if db_contact:
-        broadcast_event("contact", db_contact.model_dump())
+        broadcast_event("contact", db_contact.model_dump(), realtime=not from_mqtt_advert)
         for old_key in promoted_keys:
             broadcast_event(
                 "contact_resolved",
@@ -582,11 +595,13 @@ async def _process_advertisement(
                     "previous_public_key": old_key,
                     "contact": db_contact.model_dump(),
                 },
+                realtime=not from_mqtt_advert,
             )
     else:
         broadcast_event(
             "contact",
             Contact(**contact_upsert.model_dump(exclude_none=True)).model_dump(),
+            realtime=not from_mqtt_advert,
         )
 
     # For new contacts, optionally attempt to decrypt any historical DMs we may have stored
@@ -735,6 +750,8 @@ async def _process_direct_message(
                 rssi=None if from_mqtt else rssi,
                 snr=None if from_mqtt else snr,
                 outgoing=effective_outgoing,
+                # Suppress fanout re-dispatch for MQTT-sourced messages.
+                realtime=not from_mqtt,
             )
 
             return {
