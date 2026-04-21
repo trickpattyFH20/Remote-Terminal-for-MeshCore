@@ -32,14 +32,20 @@ def _downlink_topics_for_private(config: dict) -> list[tuple[str, int]]:
     """Return ``(topic, qos)`` pairs for downlink subscription on a private broker.
 
     If the user provided explicit ``downlink_subscribe_topics``, use those;
-    otherwise default to ``{topic_prefix}/raw/#`` so we receive everything the
-    other side publishes.
+    otherwise derive a default from ``topic_prefix``:
+      - any ``{IATA}`` / ``{PUBLIC_KEY}`` placeholders become ``+`` MQTT wildcards
+        (they're used by community-style publishers like nhmesh)
+      - append ``/#`` to catch every suffix the publisher emits
     """
     explicit = config.get("downlink_subscribe_topics")
     if isinstance(explicit, list) and explicit:
         return [(str(t), 0) for t in explicit if t]
     prefix = config.get("topic_prefix", "meshcore").rstrip("/")
-    return [(f"{prefix}/raw/#", 0)]
+    # Substitute templated placeholders with MQTT single-level wildcards.
+    wildcarded = prefix
+    for placeholder in ("{IATA}", "{iata}", "{PUBLIC_KEY}", "{public_key}"):
+        wildcarded = wildcarded.replace(placeholder, "+")
+    return [(f"{wildcarded}/#", 0)]
 
 
 def _downlink_cfg(config: dict, config_id: str, source_label: str) -> DownlinkConfig:
@@ -83,10 +89,17 @@ class MqttPrivateModule(FanoutModule):
         await self._publisher.stop()
 
     async def _handle_inbound(self, topic: str, payload: bytes) -> None:
-        """Parse a private-MQTT raw-packet payload and hand off to downlink."""
-        if "/raw/" not in topic:
-            # message-layer topics (decoded) aren't retransmit-eligible
-            return
+        """Parse a raw-packet MQTT envelope and hand off to downlink.
+
+        Accepts both payload shapes:
+          - our own private-broker RawPacketBroadcast JSON (``data`` = hex)
+          - community-capture format used by brokers like nhmesh and letsmesh
+            (``raw`` = hex, ``origin_id`` = publisher pubkey)
+
+        Skips silently when the envelope has no recognizable raw-hex field;
+        decoded-message topics (our own ``{prefix}/dm:``/``gm:``) land here too
+        and are no-ops for downlink since retransmit needs the original bytes.
+        """
         try:
             envelope = json.loads(payload.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
@@ -94,7 +107,7 @@ class MqttPrivateModule(FanoutModule):
             return
         if not isinstance(envelope, dict):
             return
-        raw_hex = envelope.get("data")
+        raw_hex = envelope.get("data") or envelope.get("raw")
         if not isinstance(raw_hex, str) or not raw_hex:
             return
         origin_id = envelope.get("origin_id")
