@@ -329,6 +329,11 @@ async def process_raw_packet(
     # For GROUP_TEXT, we always try to decrypt even for duplicate packets - the message
     # deduplication in create_message_from_decrypted handles adding paths to existing messages.
     # This is more reliable than trying to look up the message via raw packet linking.
+    # MQTT-sourced packets skip advert/path side-effects that would pollute the local
+    # contact and path-history tables with nodes from a remote mesh. Messages still
+    # decrypt and store so the user sees channel/DM traffic from the broker.
+    from_mqtt = source is not None and source.startswith("mqtt:")
+
     if payload_type == PayloadType.GROUP_TEXT:
         decrypt_result = await _process_group_text(
             raw_bytes, packet_id, ts, packet_info, rssi=rssi, snr=snr
@@ -339,7 +344,8 @@ async def process_raw_packet(
     elif payload_type == PayloadType.ADVERT:
         # Process all advert arrivals (even payload-hash duplicates) so the
         # advert-history table retains recent path observations.
-        await _process_advertisement(raw_bytes, ts, packet_info)
+        if not from_mqtt:
+            await _process_advertisement(raw_bytes, ts, packet_info)
 
     elif payload_type == PayloadType.TEXT_MESSAGE:
         # Try to decrypt direct messages using stored private key and known contacts
@@ -350,7 +356,8 @@ async def process_raw_packet(
             result.update(decrypt_result)
 
     elif payload_type == PayloadType.PATH:
-        await _process_path_packet(raw_bytes, ts, packet_info)
+        if not from_mqtt:
+            await _process_path_packet(raw_bytes, ts, packet_info)
 
     # Always broadcast raw packet for the packet feed UI (even duplicates)
     # This enables the frontend cracker to see all incoming packets in real-time
