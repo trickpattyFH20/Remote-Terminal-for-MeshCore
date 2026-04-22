@@ -435,6 +435,58 @@ async def test_fanout_manager_refuses_mqtt_sourced_contact():
     )
 
 
+async def test_rf_raw_packet_broadcast_includes_our_origin_id(test_db):
+    """RF-sourced raw_packet broadcasts must carry origin_id = our pubkey.
+
+    This is the second-layer protection against our own RT fanout republishing
+    a local RF packet to nhmesh and then our downlink ingesting it right back.
+    Without origin_id on our RT-published envelope, the loop guard can't
+    detect self-roundtrips — only the in-memory LRU dedup would. This test
+    fails if a future change removes the origin_id plumbing in
+    process_raw_packet.
+    """
+    from app.packet_processor import process_raw_packet
+
+    captured: list[dict] = []
+
+    def fake_broadcast(event_type: str, data: dict, *, realtime: bool = True) -> None:
+        if event_type == "raw_packet":
+            captured.append({"data": data, "realtime": realtime})
+
+    our_pubkey = bytes.fromhex("aa" * 32)
+    with (
+        patch("app.packet_processor.broadcast_event", side_effect=fake_broadcast),
+        patch("app.keystore.get_public_key", return_value=our_pubkey),
+        patch("app.packet_processor.get_public_key", return_value=our_pubkey),
+    ):
+        # RF-sourced (source=None) — origin_id SHOULD be stamped
+        await process_raw_packet(_pkt(_PT_TXT_MSG), timestamp=1, source=None)
+        assert len(captured) == 1
+        rf_broadcast = captured[0]
+        assert rf_broadcast["realtime"] is True
+        assert rf_broadcast["data"]["origin_id"] == "AA" * 32, (
+            "RF-sourced broadcast must carry origin_id so our own downlink "
+            "subscription can detect self-roundtrips via the loop guard"
+        )
+
+        captured.clear()
+
+        # MQTT-sourced — origin_id MUST stay None so future fanout publishes
+        # don't falsely claim our observer originated a remote-mesh packet
+        await process_raw_packet(
+            _pkt(_PT_TXT_MSG, payload=b"\xbe\xef\xca\xfe"),
+            timestamp=2,
+            source="mqtt:nhmesh",
+        )
+        assert len(captured) == 1
+        mqtt_broadcast = captured[0]
+        assert mqtt_broadcast["realtime"] is False, "MQTT-sourced must skip fanout"
+        assert mqtt_broadcast["data"]["origin_id"] is None, (
+            "MQTT-sourced broadcast must NOT stamp our pubkey as origin — "
+            "we didn't observe the packet on RF"
+        )
+
+
 async def test_full_downlink_flow_does_not_reach_fanout_modules(
     mock_radio, mock_keystore_no_pubkey, mock_settings_off, mock_radio_stats_idle
 ):

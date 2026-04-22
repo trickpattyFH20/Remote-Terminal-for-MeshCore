@@ -379,6 +379,14 @@ async def process_raw_packet(
     # re-published by our LetsMesh/Boston/HA community modules under our own
     # observer's origin_id, making us look like the first-hop source of
     # every packet on the regional mesh.
+    # origin_id = our observer's pubkey, but ONLY for local RF observations.
+    # MQTT-sourced packets leave origin_id=None so that when we republish a
+    # local RF packet through a fanout module and it round-trips back via
+    # downlink, the downlink loop guard fires on the origin_id match and
+    # drops it — without this, the in-memory LRU is the only backstop.
+    our_pubkey = None if from_mqtt else get_public_key()
+    origin_id = our_pubkey.hex().upper() if our_pubkey is not None else None
+
     broadcast_payload = RawPacketBroadcast(
         id=packet_id,
         observation_id=observation_id,
@@ -397,6 +405,7 @@ async def process_raw_packet(
         if result["decrypted"]
         else None,
         source=source,
+        origin_id=origin_id,
     )
     broadcast_event("raw_packet", broadcast_payload.model_dump(), realtime=not from_mqtt)
 

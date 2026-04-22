@@ -474,6 +474,18 @@ class RawPacketBroadcast(BaseModel):
             "packets ingested via MQTT downlink."
         ),
     )
+    origin_id: str | None = Field(
+        default=None,
+        description=(
+            "Uppercase hex pubkey of the node that observed this packet on local "
+            "RF (i.e., this Remote-Terminal's observer pubkey). Set for local RF "
+            "arrivals only — MQTT-sourced packets leave this None so the "
+            "downlink loop guard can distinguish our own republished RF "
+            "observations when they round-trip through the broker. Published "
+            "to the broker so other gateways and our own downlink subscription "
+            "can attribute observations correctly."
+        ),
+    )
 
 
 class RawPacketDetail(BaseModel):
