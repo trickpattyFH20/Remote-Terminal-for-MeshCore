@@ -468,9 +468,9 @@ async def test_fanout_contact_dispatch_skips_publishers_delivers_consumers():
 async def test_real_mqtt_modules_classify_as_publishers():
     """The three production MQTT-publisher module classes must have
     skips_mqtt_sourced=True so they don't re-publish downlinked events."""
+    from app.fanout.map_upload import MapUploadModule
     from app.fanout.mqtt_community import MqttCommunityModule
     from app.fanout.mqtt_ha import MqttHaModule
-    from app.fanout.map_upload import MapUploadModule
     from app.fanout.mqtt_private import MqttPrivateModule
 
     assert MqttPrivateModule.skips_mqtt_sourced is True
