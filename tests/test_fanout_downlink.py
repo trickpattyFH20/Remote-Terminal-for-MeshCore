@@ -470,19 +470,26 @@ async def test_real_mqtt_modules_classify_as_publishers():
     skips_mqtt_sourced=True so they don't re-publish downlinked events."""
     from app.fanout.mqtt_community import MqttCommunityModule
     from app.fanout.mqtt_ha import MqttHaModule
+    from app.fanout.map_upload import MapUploadModule
     from app.fanout.mqtt_private import MqttPrivateModule
 
     assert MqttPrivateModule.skips_mqtt_sourced is True
     assert MqttCommunityModule.skips_mqtt_sourced is True
     assert MqttHaModule.skips_mqtt_sourced is True
+    # map_upload uploads to map.meshcore.io attributed to our pubkey; if we
+    # let MQTT-sourced adverts through it would falsely claim our observer
+    # witnessed remote-mesh repeaters it never heard on RF. Same false-
+    # observation class as the letsmesh backfeed — skip at this layer too.
+    assert MapUploadModule.skips_mqtt_sourced is True
 
 
 async def test_consumer_modules_classify_as_consumers():
     """Consumer modules must have skips_mqtt_sourced=False (the default) so
-    MQTT-downlinked events still reach external integrations."""
+    MQTT-downlinked events still reach external integrations like the
+    external bot service, webhooks, mobile push notifications, and SQS
+    analytics queues."""
     from app.fanout.apprise_mod import AppriseModule
     from app.fanout.bot import BotModule
-    from app.fanout.map_upload import MapUploadModule
     from app.fanout.sqs import SqsModule
     from app.fanout.webhook import WebhookModule
 
@@ -490,7 +497,6 @@ async def test_consumer_modules_classify_as_consumers():
     assert BotModule.skips_mqtt_sourced is False
     assert AppriseModule.skips_mqtt_sourced is False
     assert SqsModule.skips_mqtt_sourced is False
-    assert MapUploadModule.skips_mqtt_sourced is False
 
 
 async def test_rf_raw_packet_broadcast_includes_our_origin_id(test_db):

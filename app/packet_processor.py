@@ -375,14 +375,13 @@ async def process_raw_packet(
         if not from_mqtt:
             await _process_path_packet(raw_bytes, ts, packet_info)
 
-    # Always broadcast raw packet for the packet feed UI (even duplicates)
-    # This enables the frontend cracker to see all incoming packets in real-time.
-    # MQTT-sourced packets set realtime=False so the broadcast only goes to
-    # WebSocket clients — NOT to the fanout bus. Otherwise we create a
-    # feedback loop: a packet ingested from the nhmesh broker would be
-    # re-published by our LetsMesh/Boston/HA community modules under our own
-    # observer's origin_id, making us look like the first-hop source of
-    # every packet on the regional mesh.
+    # Always broadcast raw packet for the packet feed UI (even duplicates).
+    # MQTT-sourced packets carry source='mqtt:<label>' on the broadcast
+    # payload; FanoutManager dispatches per-module and skips modules whose
+    # skips_mqtt_sourced=True (mqtt_private, mqtt_community, mqtt_ha,
+    # map_upload). Consumer modules still receive the payload so external
+    # integrations (webhook, bot, apprise, sqs) react to downlinked traffic.
+    #
     # origin_id = our observer's pubkey, but ONLY for local RF observations.
     # MQTT-sourced packets leave origin_id=None so that when we republish a
     # local RF packet through a fanout module and it round-trips back via

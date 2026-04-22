@@ -104,6 +104,13 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 class MapUploadModule(FanoutModule):
     """Uploads heard ADVERT packets to the MeshCore community map."""
 
+    # Uploads to map.meshcore.io are attributed to our observer's pubkey.
+    # If we let MQTT-downlinked adverts through, we'd report "we observed
+    # repeater X" for nodes we never physically heard on RF — same class of
+    # false-observation pollution as the letsmesh-backfeed incident, just
+    # aimed at a different service. Skip MQTT-sourced packets here.
+    skips_mqtt_sourced = True
+
     def __init__(self, config_id: str, config: dict, *, name: str = "") -> None:
         super().__init__(config_id, config, name=name)
         self._client: httpx.AsyncClient | None = None
