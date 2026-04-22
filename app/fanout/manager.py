@@ -225,11 +225,29 @@ class FanoutManager:
         handler_name: str,
         log_label: str,
     ) -> None:
-        """Dispatch to all matching modules concurrently."""
+        """Dispatch to all matching modules concurrently.
+
+        Per-module skip rule: if the payload is MQTT-sourced (``source``
+        starts with ``mqtt:``), modules with ``skips_mqtt_sourced=True``
+        are bypassed to prevent backfeed loops where a downlinked packet
+        would be re-published to a community broker under our pubkey.
+        Consumer modules (webhook, bot, apprise, sqs, map_upload) still
+        receive the event so external bots and notifications work for
+        MQTT-downlinked traffic.
+        """
+        mqtt_sourced = _is_mqtt_sourced(data)
         tasks = []
         for config_id, (module, scope) in list(self._modules.items()):
-            if matcher(scope, data):
-                tasks.append(self._run_handler(config_id, module, handler_name, data, log_label))
+            if not matcher(scope, data):
+                continue
+            if mqtt_sourced and getattr(module, "skips_mqtt_sourced", False):
+                logger.debug(
+                    "Fanout %s: skipping MQTT-sourced %s (module would re-publish)",
+                    config_id,
+                    log_label,
+                )
+                continue
+            tasks.append(self._run_handler(config_id, module, handler_name, data, log_label))
         if tasks:
             await asyncio.gather(*tasks)
 
@@ -279,15 +297,13 @@ class FanoutManager:
                 )
 
     async def broadcast_message(self, data: dict) -> None:
-        """Dispatch a decoded message to modules whose scope matches."""
-        if _is_mqtt_sourced(data):
-            logger.warning(
-                "Fanout broadcast_message: refusing to dispatch MQTT-sourced "
-                "payload (source=%s). This is a defensive belt-and-suspenders "
-                "check; the caller should have passed realtime=False.",
-                data.get("source"),
-            )
-            return
+        """Dispatch a decoded message to modules whose scope matches.
+
+        MQTT-sourced payloads are dispatched to consumer modules (webhook,
+        bot, apprise, sqs) but skipped for modules with
+        ``skips_mqtt_sourced=True`` (mqtt_private, mqtt_community, mqtt_ha)
+        inside ``_dispatch_matching``.
+        """
         await self._dispatch_matching(
             data,
             matcher=_scope_matches_message,
@@ -296,15 +312,11 @@ class FanoutManager:
         )
 
     async def broadcast_raw(self, data: dict) -> None:
-        """Dispatch a raw packet to modules whose scope matches."""
-        if _is_mqtt_sourced(data):
-            logger.warning(
-                "Fanout broadcast_raw: refusing to dispatch MQTT-sourced "
-                "packet (source=%s). This is a defensive belt-and-suspenders "
-                "check; the caller should have passed realtime=False.",
-                data.get("source"),
-            )
-            return
+        """Dispatch a raw packet to modules whose scope matches.
+
+        MQTT-sourced dispatch is gated per-module via ``skips_mqtt_sourced``
+        inside ``_dispatch_matching``.
+        """
         await self._dispatch_matching(
             data,
             matcher=_scope_matches_raw,
@@ -313,15 +325,11 @@ class FanoutManager:
         )
 
     async def broadcast_contact(self, data: dict) -> None:
-        """Dispatch a contact upsert to all modules."""
-        if _is_mqtt_sourced(data):
-            logger.warning(
-                "Fanout broadcast_contact: refusing to dispatch MQTT-sourced "
-                "contact (source=%s). This is a defensive belt-and-suspenders "
-                "check; the caller should have passed realtime=False.",
-                data.get("source"),
-            )
-            return
+        """Dispatch a contact upsert to all modules.
+
+        MQTT-sourced dispatch is gated per-module via ``skips_mqtt_sourced``
+        inside ``_dispatch_matching``.
+        """
         await self._dispatch_matching(
             data,
             matcher=_always_match,

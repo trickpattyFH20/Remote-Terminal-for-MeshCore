@@ -69,6 +69,7 @@ def build_message_model(
     sender_name: str | None = None,
     channel_name: str | None = None,
     packet_id: int | None = None,
+    source: str | None = None,
 ) -> Message:
     """Build a Message model with the canonical backend payload shape."""
     return Message(
@@ -87,6 +88,7 @@ def build_message_model(
         sender_name=sender_name,
         channel_name=channel_name,
         packet_id=packet_id,
+        source=source,
     )
 
 
@@ -271,6 +273,7 @@ async def create_message_from_decrypted(
     snr: float | None = None,
     channel_name: str | None = None,
     realtime: bool = True,
+    source: str | None = None,
     broadcast_fn: BroadcastFn,
 ) -> int | None:
     """Store and broadcast a decrypted channel message."""
@@ -337,6 +340,7 @@ async def create_message_from_decrypted(
             sender_key=resolved_sender_key,
             channel_name=channel_name,
             packet_id=packet_id,
+            source=source,
         ),
         broadcast_fn=broadcast_fn,
         realtime=realtime,
@@ -358,6 +362,7 @@ async def create_dm_message_from_decrypted(
     snr: float | None = None,
     outgoing: bool = False,
     realtime: bool = True,
+    source: str | None = None,
     broadcast_fn: BroadcastFn,
 ) -> int | None:
     """Store and broadcast a decrypted direct message."""
@@ -374,6 +379,7 @@ async def create_dm_message_from_decrypted(
         snr=snr,
         outgoing=outgoing,
         realtime=realtime,
+        source=source,
         broadcast_fn=broadcast_fn,
     )
     return message.id if message is not None else None

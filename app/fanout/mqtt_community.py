@@ -103,6 +103,11 @@ def _downlink_cfg(config: dict, config_id: str, source_label: str) -> DownlinkCo
 class MqttCommunityModule(FanoutModule):
     """Wraps a CommunityMqttPublisher for community packet sharing."""
 
+    # Re-publishes raw packets to community brokers (LetsMesh, Boston, etc.).
+    # Skipping MQTT-sourced events here prevents the letsmesh-style backfeed
+    # where a downlinked nhmesh packet gets republished under our pubkey.
+    skips_mqtt_sourced = True
+
     def __init__(self, config_id: str, config: dict, *, name: str = "") -> None:
         super().__init__(config_id, config, name=name)
         self._publisher = CommunityMqttPublisher()

@@ -476,6 +476,11 @@ def _config_to_settings(config: dict) -> SimpleNamespace:
 class MqttHaModule(FanoutModule):
     """Home Assistant MQTT Discovery fanout module."""
 
+    # Re-publishes discovery/state payloads to an MQTT broker; must skip
+    # MQTT-sourced events to avoid polluting HA with remote-mesh entities
+    # and to prevent the same backfeed-loop class as the other MQTT modules.
+    skips_mqtt_sourced = True
+
     def __init__(self, config_id: str, config: dict, *, name: str = "") -> None:
         super().__init__(config_id, config, name=name)
         self._publisher = _HaMqttPublisher()

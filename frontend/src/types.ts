@@ -303,6 +303,12 @@ export interface Message {
   sender_name: string | null;
   channel_name?: string | null;
   packet_id?: number | null;
+  /**
+   * Arrival-path marker. null for local RF; 'mqtt:<label>' when the
+   * underlying packet was ingested via MQTT downlink. Fanout modules that
+   * re-publish to MQTT inspect this to avoid backfeed loops.
+   */
+  source?: string | null;
 }
 
 export interface MessagesAroundResponse {

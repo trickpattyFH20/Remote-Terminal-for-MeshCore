@@ -74,8 +74,7 @@ class RawPacketRepository:
         """
         async with db.tx() as conn:
             async with conn.execute(
-                "DELETE FROM raw_packets "
-                "WHERE source LIKE 'mqtt:%' AND timestamp < ?",
+                "DELETE FROM raw_packets WHERE source LIKE 'mqtt:%' AND timestamp < ?",
                 (cutoff_ts,),
             ) as cursor:
                 return cursor.rowcount or 0

@@ -154,6 +154,7 @@ async def _store_direct_message(
     update_last_contacted_key: str | None,
     best_effort_content_dedup: bool,
     linked_packet_dedup: bool,
+    source: str | None = None,
     message_repository=MessageRepository,
     contact_repository=ContactRepository,
     raw_packet_repository=RawPacketRepository,
@@ -247,6 +248,7 @@ async def _store_direct_message(
             outgoing=outgoing,
             sender_name=sender_name,
             packet_id=packet_id,
+            source=source,
         )
         broadcast_message(message=message, broadcast_fn=broadcast_fn, realtime=realtime)
 
@@ -278,6 +280,7 @@ async def ingest_decrypted_direct_message(
     snr: float | None = None,
     outgoing: bool = False,
     realtime: bool = True,
+    source: str | None = None,
     broadcast_fn: BroadcastFn,
     contact_repository=ContactRepository,
 ) -> Message | None:
@@ -334,6 +337,7 @@ async def ingest_decrypted_direct_message(
         sender_name=sender_name,
         sender_key=sender_key,
         realtime=realtime,
+        source=source,
         broadcast_fn=broadcast_fn,
         update_last_contacted_key=conversation_key,
         best_effort_content_dedup=outgoing,

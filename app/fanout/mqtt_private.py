@@ -65,6 +65,10 @@ def _downlink_cfg(config: dict, config_id: str, source_label: str) -> DownlinkCo
 class MqttPrivateModule(FanoutModule):
     """Wraps an MqttPublisher instance for private MQTT forwarding."""
 
+    # Re-publishes events to a private MQTT broker; must skip MQTT-sourced
+    # events to avoid backfeed loops through our downlink subscription.
+    skips_mqtt_sourced = True
+
     def __init__(self, config_id: str, config: dict, *, name: str = "") -> None:
         super().__init__(config_id, config, name=name)
         self._publisher = MqttPublisher()
@@ -124,16 +128,14 @@ class MqttPrivateModule(FanoutModule):
         if not self._publisher.connected or self._publisher._settings is None:
             return
         prefix = self.config.get("topic_prefix", "meshcore")
-        iata = str(self.config.get("iata", "")).strip().upper()
-        topic = _build_message_topic(prefix, data, iata=iata)
+        topic = _build_message_topic(prefix, data)
         await self._publisher.publish(topic, data)
 
     async def on_raw(self, data: dict) -> None:
         if not self._publisher.connected or self._publisher._settings is None:
             return
         prefix = self.config.get("topic_prefix", "meshcore")
-        iata = str(self.config.get("iata", "")).strip().upper()
-        topic = _build_raw_packet_topic(prefix, data, iata=iata)
+        topic = _build_raw_packet_topic(prefix, data)
         await self._publisher.publish(topic, data)
 
     @property

@@ -424,6 +424,17 @@ class Message(BaseModel):
         default=None,
         description="Representative raw packet row ID when archival raw bytes exist",
     )
+    source: str | None = Field(
+        default=None,
+        description=(
+            "Arrival-path marker matching RawPacketBroadcast.source. None for "
+            "local RF arrivals and for outgoing messages we originated; "
+            "'mqtt:<label>' when the underlying packet was ingested via MQTT "
+            "downlink. Fanout modules that would re-publish to MQTT inspect "
+            "this field to avoid backfeed loops — see FanoutModule."
+            "skips_mqtt_sourced."
+        ),
+    )
 
 
 class MessagesAroundResponse(BaseModel):

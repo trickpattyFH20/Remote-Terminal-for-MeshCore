@@ -80,6 +80,7 @@ async def create_message_from_decrypted(
     snr: float | None = None,
     channel_name: str | None = None,
     realtime: bool = True,
+    source: str | None = None,
 ) -> int | None:
     """Store a decrypted channel message via the shared message service."""
     return await _create_message_from_decrypted(
@@ -95,6 +96,7 @@ async def create_message_from_decrypted(
         snr=snr,
         channel_name=channel_name,
         realtime=realtime,
+        source=source,
         broadcast_fn=broadcast_event,
     )
 
@@ -111,6 +113,7 @@ async def create_dm_message_from_decrypted(
     snr: float | None = None,
     outgoing: bool = False,
     realtime: bool = True,
+    source: str | None = None,
 ) -> int | None:
     """Store a decrypted direct message via the shared message service."""
     return await _create_dm_message_from_decrypted(
@@ -125,6 +128,7 @@ async def create_dm_message_from_decrypted(
         snr=snr,
         outgoing=outgoing,
         realtime=realtime,
+        source=source,
         broadcast_fn=broadcast_event,
     )
 
@@ -407,7 +411,11 @@ async def process_raw_packet(
         source=source,
         origin_id=origin_id,
     )
-    broadcast_event("raw_packet", broadcast_payload.model_dump(), realtime=not from_mqtt)
+    # realtime=True always; per-module skips_mqtt_sourced filter in the
+    # fanout manager prevents mqtt_private / mqtt_community / mqtt_ha from
+    # re-uplinking an MQTT-sourced packet (the source field on the payload
+    # gives them what they need to self-gate).
+    broadcast_event("raw_packet", broadcast_payload.model_dump())
 
     return result
 
@@ -466,9 +474,11 @@ async def _process_group_text(
             path_len=None if from_mqtt else (packet_info.path_length if packet_info else None),
             rssi=None if from_mqtt else rssi,
             snr=None if from_mqtt else snr,
-            # Suppress fanout re-dispatch for MQTT-sourced messages to prevent
-            # loops where LetsMesh/Boston/HA modules republish under our pubkey.
-            realtime=not from_mqtt,
+            # Keep realtime=True so consumer fanout modules (webhook, bot,
+            # apprise, sqs) and push notifications still fire for
+            # MQTT-downlinked messages. The per-module skips_mqtt_sourced
+            # filter prevents MQTT-re-publisher modules from forming a loop.
+            source=source,
         )
 
         return {
@@ -601,27 +611,32 @@ async def _process_advertisement(
 
     # Read back from DB so the broadcast includes all fields (last_contacted,
     # last_read_at, flags, on_radio, etc.) matching the REST Contact shape exactly.
-    # MQTT-sourced adverts suppress fanout re-dispatch to avoid republishing a
-    # remote-mesh contact observation through our own community MQTT modules.
+    # Contact payloads don't carry a `source` field today, so we stamp one on
+    # the dict we pass to broadcast_event for MQTT-sourced adverts. That way
+    # FanoutManager's per-module filter still sees `source` and skips
+    # MQTT-re-publisher modules without affecting consumer modules.
     from_mqtt_advert = source is not None and source.startswith("mqtt:")
     db_contact = await ContactRepository.get_by_key(advert.public_key.lower())
     if db_contact:
-        broadcast_event("contact", db_contact.model_dump(), realtime=not from_mqtt_advert)
+        contact_payload = db_contact.model_dump()
+        if from_mqtt_advert:
+            contact_payload["source"] = source
+        broadcast_event("contact", contact_payload)
         for old_key in promoted_keys:
-            broadcast_event(
-                "contact_resolved",
-                {
-                    "previous_public_key": old_key,
-                    "contact": db_contact.model_dump(),
-                },
-                realtime=not from_mqtt_advert,
-            )
+            resolved_payload = {
+                "previous_public_key": old_key,
+                "contact": db_contact.model_dump(),
+            }
+            # contact_resolved is not a fanout-dispatched event, but we tag it
+            # consistently so downstream consumers can filter on source.
+            if from_mqtt_advert:
+                resolved_payload["source"] = source
+            broadcast_event("contact_resolved", resolved_payload)
     else:
-        broadcast_event(
-            "contact",
-            Contact(**contact_upsert.model_dump(exclude_none=True)).model_dump(),
-            realtime=not from_mqtt_advert,
-        )
+        fallback_payload = Contact(**contact_upsert.model_dump(exclude_none=True)).model_dump()
+        if from_mqtt_advert:
+            fallback_payload["source"] = source
+        broadcast_event("contact", fallback_payload)
 
     # For new contacts, optionally attempt to decrypt any historical DMs we may have stored
     # This is controlled by the auto_decrypt_dm_on_advert setting
@@ -769,8 +784,8 @@ async def _process_direct_message(
                 rssi=None if from_mqtt else rssi,
                 snr=None if from_mqtt else snr,
                 outgoing=effective_outgoing,
-                # Suppress fanout re-dispatch for MQTT-sourced messages.
-                realtime=not from_mqtt,
+                # Keep realtime=True; per-module skips_mqtt_sourced handles loop prevention.
+                source=source,
             )
 
             return {

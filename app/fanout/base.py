@@ -20,6 +20,16 @@ class FanoutModule:
     Subclasses must override the ``status`` property.
     """
 
+    # Set True on subclasses that re-publish dispatched events to an MQTT
+    # broker. FanoutManager inspects this flag: when an event payload is
+    # tagged source='mqtt:<label>' (i.e. ingested via downlink), modules with
+    # skips_mqtt_sourced=True are skipped, avoiding the feedback loop where a
+    # packet we downlinked from nhmesh would be republished to LetsMesh /
+    # Boston / HA under our own pubkey. Consumer modules (webhook, bot,
+    # apprise, sqs, map_upload) leave this False so they still receive
+    # MQTT-downlinked events.
+    skips_mqtt_sourced: bool = False
+
     def __init__(self, config_id: str, config: dict, *, name: str = "") -> None:
         self.config_id = config_id
         self.config = config
