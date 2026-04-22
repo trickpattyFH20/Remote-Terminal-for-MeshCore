@@ -329,3 +329,184 @@ async def test_successful_retransmit_increments_counter(
     assert counters["retransmitted"] == 1
     assert counters["ingested"] == 1
     assert counters["observed"] == 1
+
+
+# ── Regression tests for fanout feedback loop ───────────────────────────
+#
+# A previous bug let every MQTT-ingested raw packet re-dispatch through the
+# fanout bus, causing our community MQTT modules to republish it under our
+# observer's pubkey. Two layered defenses now exist:
+#   (1) observation calls broadcast_event with realtime=False for MQTT-sourced
+#   (2) fanout_manager.broadcast_raw / _message / _contact refuse MQTT-tagged
+#       payloads as a belt-and-suspenders last-ditch check.
+# These tests lock both in place.
+
+
+async def test_fanout_manager_refuses_mqtt_sourced_raw():
+    """broadcast_raw must drop payloads whose source starts with 'mqtt:'."""
+    from app.fanout.base import FanoutModule
+    from app.fanout.manager import FanoutManager
+
+    on_raw_calls: list[dict] = []
+
+    class _Recorder(FanoutModule):
+        async def start(self) -> None: pass
+        async def stop(self) -> None: pass
+        async def on_raw(self, data: dict) -> None:
+            on_raw_calls.append(data)
+        async def on_message(self, data: dict) -> None:
+            on_raw_calls.append(data)  # test on_raw isolation
+        @property
+        def status(self) -> str:
+            return "connected"
+
+    mgr = FanoutManager()
+    recorder = _Recorder(config_id="rec", config={}, name="rec")
+    mgr._modules["rec"] = (recorder, {"raw_packets": "all", "messages": "all"})
+
+    # Control: a normal RF-sourced packet should reach the module.
+    await mgr.broadcast_raw({"id": 1, "data": "deadbeef", "source": None})
+    assert len(on_raw_calls) == 1
+
+    # Regression: an MQTT-sourced packet must NOT reach the module.
+    await mgr.broadcast_raw({"id": 2, "data": "deadbeef", "source": "mqtt:nhmesh"})
+    assert len(on_raw_calls) == 1, (
+        "fanout_manager.broadcast_raw leaked an MQTT-sourced payload to a module"
+    )
+
+
+async def test_fanout_manager_refuses_mqtt_sourced_message():
+    """broadcast_message must drop payloads whose source starts with 'mqtt:'."""
+    from app.fanout.base import FanoutModule
+    from app.fanout.manager import FanoutManager
+
+    calls: list[dict] = []
+
+    class _Recorder(FanoutModule):
+        async def start(self) -> None: pass
+        async def stop(self) -> None: pass
+        async def on_message(self, data: dict) -> None:
+            calls.append(data)
+        @property
+        def status(self) -> str:
+            return "connected"
+
+    mgr = FanoutManager()
+    recorder = _Recorder(config_id="rec", config={}, name="rec")
+    mgr._modules["rec"] = (recorder, {"messages": "all", "raw_packets": "none"})
+
+    # Normal message reaches module
+    await mgr.broadcast_message({"type": "CHAN", "text": "hi", "source": None})
+    assert len(calls) == 1
+
+    # MQTT-tagged message is blocked
+    await mgr.broadcast_message({"type": "CHAN", "text": "hi", "source": "mqtt:nhmesh"})
+    assert len(calls) == 1, (
+        "fanout_manager.broadcast_message leaked an MQTT-sourced payload"
+    )
+
+
+async def test_fanout_manager_refuses_mqtt_sourced_contact():
+    """broadcast_contact must drop payloads whose source starts with 'mqtt:'."""
+    from app.fanout.base import FanoutModule
+    from app.fanout.manager import FanoutManager
+
+    calls: list[dict] = []
+
+    class _Recorder(FanoutModule):
+        async def start(self) -> None: pass
+        async def stop(self) -> None: pass
+        async def on_contact(self, data: dict) -> None:
+            calls.append(data)
+        @property
+        def status(self) -> str:
+            return "connected"
+
+    mgr = FanoutManager()
+    recorder = _Recorder(config_id="rec", config={}, name="rec")
+    mgr._modules["rec"] = (recorder, {"messages": "all", "raw_packets": "all"})
+
+    await mgr.broadcast_contact({"public_key": "aa" * 32, "source": None})
+    assert len(calls) == 1
+
+    await mgr.broadcast_contact({"public_key": "aa" * 32, "source": "mqtt:nhmesh"})
+    assert len(calls) == 1, (
+        "fanout_manager.broadcast_contact leaked an MQTT-sourced payload"
+    )
+
+
+async def test_full_downlink_flow_does_not_reach_fanout_modules(
+    mock_radio, mock_keystore_no_pubkey, mock_settings_off, mock_radio_stats_idle
+):
+    """End-to-end: ingest_external_packet for an MQTT message must NOT
+    dispatch to any fanout module's on_raw / on_message / on_contact.
+
+    This is the regression guard for the letsmesh-backfeed incident. It
+    exercises the full observation path — no mock of process_raw_packet —
+    with real FanoutManager wiring. If anything in packet_processor ever
+    regresses and broadcasts with realtime=True for an MQTT source, one of
+    these assertions fires.
+    """
+    from app.fanout.base import FanoutModule
+    from app.fanout.manager import fanout_manager
+    from app.repository.channels import ChannelRepository
+
+    raw_calls: list[dict] = []
+    msg_calls: list[dict] = []
+    contact_calls: list[dict] = []
+
+    class _Recorder(FanoutModule):
+        async def start(self) -> None: pass
+        async def stop(self) -> None: pass
+        async def on_raw(self, data: dict) -> None:
+            raw_calls.append(data)
+        async def on_message(self, data: dict) -> None:
+            msg_calls.append(data)
+        async def on_contact(self, data: dict) -> None:
+            contact_calls.append(data)
+        @property
+        def status(self) -> str:
+            return "connected"
+
+    # Install recorder into the global fanout_manager (what broadcast_event
+    # actually dispatches to) for the duration of the test.
+    recorder = _Recorder(config_id="rec-downlink-guard", config={}, name="rec")
+    scope = {"messages": "all", "raw_packets": "all"}
+    prior_modules = dict(fanout_manager._modules)
+    fanout_manager._modules["rec-downlink-guard"] = (recorder, scope)
+
+    # Also stub out DB-touching paths that ingest_external_packet eventually
+    # calls (ChannelRepository, RawPacketRepository) — we only care about
+    # fanout module reachability, not DB state.
+    try:
+        with (
+            patch(
+                "app.repository.raw_packets.RawPacketRepository.create",
+                AsyncMock(return_value=(1, True)),
+            ),
+            patch.object(ChannelRepository, "get_all", AsyncMock(return_value=[])),
+        ):
+            # Ingest a GRP_TXT, TXT_MSG, ADVERT and PATH — every payload-type
+            # branch in process_raw_packet.
+            for payload_type in (_PT_GRP_TXT, _PT_TXT_MSG, _PT_ADVERT, 0x08):
+                await ingest_external_packet(
+                    _pkt(payload_type).hex(),
+                    cfg=_cfg(retransmit=False),  # observation-only
+                )
+
+        assert raw_calls == [], (
+            f"FEEDBACK LEAK: MQTT-sourced raw_packet reached fanout module.on_raw: "
+            f"{[(c.get('source'), c.get('id')) for c in raw_calls]}"
+        )
+        assert msg_calls == [], (
+            f"FEEDBACK LEAK: MQTT-sourced message reached fanout module.on_message: "
+            f"{msg_calls}"
+        )
+        assert contact_calls == [], (
+            f"FEEDBACK LEAK: MQTT-sourced contact reached fanout module.on_contact: "
+            f"{contact_calls}"
+        )
+    finally:
+        # Restore the global fanout_manager to whatever it was before.
+        fanout_manager._modules.clear()
+        fanout_manager._modules.update(prior_modules)

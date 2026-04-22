@@ -93,6 +93,25 @@ def _always_match(_scope: dict, _data: dict) -> bool:
     return True
 
 
+def _is_mqtt_sourced(data: dict) -> bool:
+    """Return True if the broadcast payload was ingested from MQTT downlink.
+
+    Defensive check: the observation path is expected to pass realtime=False
+    to broadcast_event so fanout dispatch is skipped entirely. This function
+    is the last-ditch guard against a caller that forgot — it recognises the
+    ``source`` field plumbed onto RawPacketBroadcast and refuses to dispatch
+    so the packet cannot be re-uplinked by our community MQTT modules.
+
+    ``source`` is only set on raw_packet payloads today. Message and contact
+    payloads don't carry it, so this guard is a no-op for those event types
+    — their leak prevention still depends on the realtime=False caller
+    contract. Plumbing ``source`` into those payloads later would
+    automatically extend this defense.
+    """
+    source = data.get("source")
+    return isinstance(source, str) and source.startswith("mqtt:")
+
+
 class FanoutManager:
     """Owns all active fanout modules and dispatches events."""
 
@@ -261,6 +280,14 @@ class FanoutManager:
 
     async def broadcast_message(self, data: dict) -> None:
         """Dispatch a decoded message to modules whose scope matches."""
+        if _is_mqtt_sourced(data):
+            logger.warning(
+                "Fanout broadcast_message: refusing to dispatch MQTT-sourced "
+                "payload (source=%s). This is a defensive belt-and-suspenders "
+                "check; the caller should have passed realtime=False.",
+                data.get("source"),
+            )
+            return
         await self._dispatch_matching(
             data,
             matcher=_scope_matches_message,
@@ -270,6 +297,14 @@ class FanoutManager:
 
     async def broadcast_raw(self, data: dict) -> None:
         """Dispatch a raw packet to modules whose scope matches."""
+        if _is_mqtt_sourced(data):
+            logger.warning(
+                "Fanout broadcast_raw: refusing to dispatch MQTT-sourced "
+                "packet (source=%s). This is a defensive belt-and-suspenders "
+                "check; the caller should have passed realtime=False.",
+                data.get("source"),
+            )
+            return
         await self._dispatch_matching(
             data,
             matcher=_scope_matches_raw,
@@ -279,6 +314,14 @@ class FanoutManager:
 
     async def broadcast_contact(self, data: dict) -> None:
         """Dispatch a contact upsert to all modules."""
+        if _is_mqtt_sourced(data):
+            logger.warning(
+                "Fanout broadcast_contact: refusing to dispatch MQTT-sourced "
+                "contact (source=%s). This is a defensive belt-and-suspenders "
+                "check; the caller should have passed realtime=False.",
+                data.get("source"),
+            )
+            return
         await self._dispatch_matching(
             data,
             matcher=_always_match,
