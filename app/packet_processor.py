@@ -55,20 +55,6 @@ from app.services.messages import (
 )
 from app.websocket import broadcast_error, broadcast_event
 
-
-def _broadcast_event_no_fanout(event_type: str, data: dict, **_: object) -> None:
-    """Broadcast an event to WebSocket clients only — never to fanout modules.
-
-    Used as the broadcast_fn for the MQTT-downlink observation path so that
-    downstream helpers which call broadcast_fn without an explicit
-    ``realtime`` keyword cannot accidentally re-dispatch MQTT-ingested
-    packets through our community MQTT fanout modules (which would upload
-    them to regional brokers with our own pubkey as origin_id — a feedback
-    loop). The ``**_`` sink intentionally swallows any ``realtime=True``
-    kwarg a caller might pass explicitly.
-    """
-    broadcast_event(event_type, data, realtime=False)
-
 logger = logging.getLogger(__name__)
 
 _raw_observation_counter = count(1)
@@ -94,11 +80,8 @@ async def create_message_from_decrypted(
     snr: float | None = None,
     channel_name: str | None = None,
     realtime: bool = True,
-    source: str | None = None,
 ) -> int | None:
     """Store a decrypted channel message via the shared message service."""
-    from_mqtt = source is not None and source.startswith("mqtt:")
-    bf = _broadcast_event_no_fanout if from_mqtt else broadcast_event
     return await _create_message_from_decrypted(
         packet_id=packet_id,
         channel_key=channel_key,
@@ -112,7 +95,7 @@ async def create_message_from_decrypted(
         snr=snr,
         channel_name=channel_name,
         realtime=realtime,
-        broadcast_fn=bf,
+        broadcast_fn=broadcast_event,
     )
 
 
@@ -128,11 +111,8 @@ async def create_dm_message_from_decrypted(
     snr: float | None = None,
     outgoing: bool = False,
     realtime: bool = True,
-    source: str | None = None,
 ) -> int | None:
     """Store a decrypted direct message via the shared message service."""
-    from_mqtt = source is not None and source.startswith("mqtt:")
-    bf = _broadcast_event_no_fanout if from_mqtt else broadcast_event
     return await _create_dm_message_from_decrypted(
         packet_id=packet_id,
         decrypted=decrypted,
@@ -145,7 +125,7 @@ async def create_dm_message_from_decrypted(
         snr=snr,
         outgoing=outgoing,
         realtime=realtime,
-        broadcast_fn=bf,
+        broadcast_fn=broadcast_event,
     )
 
 
@@ -352,6 +332,12 @@ async def process_raw_packet(
         "sender": None,
     }
 
+    # MQTT-sourced packets bypass fanout re-dispatch and skip side-effects
+    # (advert cooldown, path-packet contact updates) that would pollute local
+    # state with remote-mesh topology. Computed here so the payload-type
+    # dispatch below can reference it.
+    from_mqtt = source is not None and source.startswith("mqtt:")
+
     # Process packets based on payload type
     # For GROUP_TEXT, we always try to decrypt even for duplicate packets - the message
     # deduplication in create_message_from_decrypted handles adding paths to existing messages.
@@ -378,11 +364,11 @@ async def process_raw_packet(
             result.update(decrypt_result)
 
     elif payload_type == PayloadType.PATH:
-        # PATH packets carry direct-route learning and bundled ACKs for the
-        # originating mesh's topology. Never apply them from an MQTT source —
-        # the paths aren't locally valid and a spurious ACK could terminate
-        # our outgoing DM retries in mid-flight.
-        if source is None or not source.startswith("mqtt:"):
+        # PATH packets encode route-discovery responses specific to the
+        # originating mesh's topology. An MQTT-sourced PATH describes hops on
+        # some remote mesh that are meaningless to us, and its contact-update
+        # broadcast would also feed back through fanout. Skip entirely.
+        if not from_mqtt:
             await _process_path_packet(raw_bytes, ts, packet_info)
 
     # Always broadcast raw packet for the packet feed UI (even duplicates)
@@ -393,7 +379,6 @@ async def process_raw_packet(
     # re-published by our LetsMesh/Boston/HA community modules under our own
     # observer's origin_id, making us look like the first-hop source of
     # every packet on the regional mesh.
-    from_mqtt = source is not None and source.startswith("mqtt:")
     broadcast_payload = RawPacketBroadcast(
         id=packet_id,
         observation_id=observation_id,
@@ -475,7 +460,6 @@ async def _process_group_text(
             # Suppress fanout re-dispatch for MQTT-sourced messages to prevent
             # loops where LetsMesh/Boston/HA modules republish under our pubkey.
             realtime=not from_mqtt,
-            source=source,
         )
 
         return {
@@ -778,7 +762,6 @@ async def _process_direct_message(
                 outgoing=effective_outgoing,
                 # Suppress fanout re-dispatch for MQTT-sourced messages.
                 realtime=not from_mqtt,
-                source=source,
             )
 
             return {
